@@ -653,7 +653,8 @@ final class LineNumberView: UIView {
     var fontSize: CGFloat = 13
 
     override func draw(_ rect: CGRect) {
-        guard let tv = textView, let lm = tv.layoutManager else { return }
+        guard let tv = textView else { return }
+        let lm = tv.layoutManager
         lm.ensureLayout(for: tv.textContainer)
 
         let text = tv.text ?? ""
