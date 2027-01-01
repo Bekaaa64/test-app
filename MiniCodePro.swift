@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Design & preferences
 
+
 enum Palette {
     static let canvas = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.055, green: 0.065, blue: 0.085, alpha: 1) : UIColor(red: 0.95, green: 0.96, blue: 0.98, alpha: 1) })
     static let panel = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.105, green: 0.12, blue: 0.155, alpha: 1) : .white })
