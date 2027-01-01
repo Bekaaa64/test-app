@@ -2,6 +2,114 @@ import SwiftUI
 import UIKit
 import Security
 
+// MARK: - Theme
+
+enum EditorTheme: String, CaseIterable, Identifiable, Hashable {
+    case midnight, graphite, ocean, forest, sunset, paper
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .midnight: return "Midnight"
+        case .graphite: return "Graphite"
+        case .ocean: return "Ocean"
+        case .forest: return "Forest"
+        case .sunset: return "Sunset"
+        case .paper: return "Paper"
+        }
+    }
+
+    var background: Color {
+        switch self {
+        case .midnight: return Color(red: 0.09, green: 0.09, blue: 0.11)
+        case .graphite: return Color(red: 0.12, green: 0.12, blue: 0.13)
+        case .ocean: return Color(red: 0.04, green: 0.10, blue: 0.16)
+        case .forest: return Color(red: 0.06, green: 0.12, blue: 0.09)
+        case .sunset: return Color(red: 0.16, green: 0.08, blue: 0.07)
+        case .paper: return Color(red: 0.98, green: 0.97, blue: 0.94)
+        }
+    }
+
+    var card: Color {
+        switch self {
+        case .midnight: return Color(red: 0.14, green: 0.14, blue: 0.17)
+        case .graphite: return Color(red: 0.18, green: 0.18, blue: 0.20)
+        case .ocean: return Color(red: 0.07, green: 0.16, blue: 0.24)
+        case .forest: return Color(red: 0.10, green: 0.18, blue: 0.13)
+        case .sunset: return Color(red: 0.23, green: 0.12, blue: 0.10)
+        case .paper: return Color(red: 0.92, green: 0.91, blue: 0.87)
+        }
+    }
+
+    var backgroundUIColor: UIColor { UIColor(background) }
+
+    var textColor: UIColor {
+        switch self {
+        case .paper: return .black
+        default: return .white
+        }
+    }
+
+    var keywordColor: UIColor {
+        switch self {
+        case .midnight: return .systemPink
+        case .graphite: return .systemPurple
+        case .ocean: return .systemPink
+        case .forest: return .systemOrange
+        case .sunset: return .systemYellow
+        case .paper: return .systemPurple
+        }
+    }
+
+    var typeColor: UIColor {
+        switch self {
+        case .midnight: return .systemTeal
+        case .graphite: return .systemBlue
+        case .ocean: return .systemCyan
+        case .forest: return .systemMint
+        case .sunset: return .systemPink
+        case .paper: return .systemBlue
+        }
+    }
+
+    var numberColor: UIColor {
+        switch self {
+        case .midnight: return .systemYellow
+        case .graphite: return .systemGreen
+        case .ocean: return .systemYellow
+        case .forest: return .systemYellow
+        case .sunset: return .systemOrange
+        case .paper: return .systemOrange
+        }
+    }
+
+    var stringColor: UIColor {
+        switch self {
+        case .midnight: return .systemOrange
+        case .graphite: return .systemOrange
+        case .ocean: return .systemGreen
+        case .forest: return .systemGreen
+        case .sunset: return .systemTeal
+        case .paper: return .systemGreen
+        }
+    }
+
+    var commentColor: UIColor {
+        switch self {
+        case .paper: return .systemGray
+        default: return .systemGray
+        }
+    }
+
+    var gutterColor: UIColor {
+        switch self {
+        case .paper: return .systemGray
+        default: return .systemGray2
+        }
+    }
+}
+
 // MARK: - App
 
 @main
@@ -30,8 +138,8 @@ let screenColor = Color(red: 0.09, green: 0.09, blue: 0.11)
 let card = Color(red: 0.14, green: 0.14, blue: 0.17)
 
 extension View {
-    func darkList() -> some View {
-        scrollContentBackground(.hidden).background(screenColor)
+    func darkList(_ theme: EditorTheme = .midnight) -> some View {
+        scrollContentBackground(.hidden).background(theme.background)
     }
 }
 
@@ -43,6 +151,7 @@ enum Secret {
          kSecAttrService as String: "MiniCode",
          kSecAttrAccount as String: key]
     }
+
     static func get(_ key: String) -> String {
         var q = query(key)
         q[kSecReturnData as String] = true
@@ -51,6 +160,7 @@ enum Secret {
               let data = out as? Data else { return "" }
         return String(decoding: data, as: UTF8.self)
     }
+
     static func set(_ key: String, _ value: String) {
         SecItemDelete(query(key) as CFDictionary)
         if value.isEmpty { return }
@@ -99,7 +209,6 @@ func encode(_ s: String) -> String {
     return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
 }
 
-// Не отправляем токен GitHub на сторонний сервер при переадресации
 final class NoAuthRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
@@ -133,6 +242,16 @@ final class Store: ObservableObject {
     }
     @Published var files: [Node] = []
     @Published var message = ""
+    @Published var theme: EditorTheme
+
+    init() {
+        theme = EditorTheme(rawValue: UserDefaults.standard.string(forKey: "editorTheme") ?? "") ?? .midnight
+    }
+
+    func setTheme(_ newTheme: EditorTheme) {
+        theme = newTheme
+        UserDefaults.standard.set(newTheme.rawValue, forKey: "editorTheme")
+    }
 
     func signIn(_ newToken: String) async throws {
         let user = dict(try await request("https://api.github.com/user", token: newToken))
@@ -194,7 +313,6 @@ final class Store: ObservableObject {
         return str(dict(json["content"])["sha"])
     }
 
-    // Создаёт файл или заменяет существующий
     func upsert(_ path: String, text: String) async throws {
         var sha: String?
         do {
@@ -247,19 +365,19 @@ struct ProjectView: View {
                     }
                 }
             }
-            .listRowBackground(card)
+            .listRowBackground(store.theme.card)
 
             if !store.message.isEmpty {
-                Text(store.message).foregroundColor(.red).listRowBackground(card)
+                Text(store.message).foregroundColor(.red).listRowBackground(store.theme.card)
             }
 
             Section("Файлы") {
                 ForEach(visible) { node in
-                    row(node).listRowBackground(card)
+                    row(node).listRowBackground(store.theme.card)
                 }
             }
         }
-        .darkList()
+        .darkList(store.theme)
         .searchable(text: $search, prompt: "Поиск файлов")
         .navigationTitle("MiniCode")
         .toolbar {
@@ -385,6 +503,7 @@ struct CreateView: View {
                 if busy { ProgressView() }
                 if !message.isEmpty { Text(message).foregroundColor(.red) }
             }
+            .darkList(store.theme)
             .navigationTitle("Создать")
             .toolbar { Button("Закрыть") { dismiss() } }
         }
@@ -436,7 +555,7 @@ struct ReposView: View {
                 }
             }
         }
-        .darkList()
+        .darkList(store.theme)
         .navigationTitle("Репозитории")
         .task {
             do {
@@ -486,7 +605,7 @@ struct BranchesView: View {
         }
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
-        .darkList()
+        .darkList(store.theme)
         .navigationTitle("Ветки и PR")
         .task { await load() }
     }
@@ -528,46 +647,149 @@ struct BranchesView: View {
 
 // MARK: - Editor
 
+final class LineNumberView: UIView {
+    weak var textView: UITextView?
+    var theme: EditorTheme = .midnight
+    var fontSize: CGFloat = 13
+
+    override func draw(_ rect: CGRect) {
+        guard let tv = textView, let lm = tv.layoutManager else { return }
+        lm.ensureLayout(for: tv.textContainer)
+
+        let text = tv.text ?? ""
+        let ns = text as NSString
+        let inset = tv.textContainerInset
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedSystemFont(ofSize: max(9, fontSize - 2), weight: .regular),
+            .foregroundColor: theme.gutterColor
+        ]
+
+        var lineStart = 0
+        var lineNumber = 1
+        let maxLines = 10000
+
+        while lineStart <= ns.length && lineNumber <= maxLines {
+            let glyphIndex: Int
+            if lineStart < ns.length {
+                glyphIndex = lm.glyphIndexForCharacter(at: lineStart)
+            } else if lm.numberOfGlyphs > 0 {
+                glyphIndex = lm.numberOfGlyphs - 1
+            } else {
+                glyphIndex = 0
+            }
+
+            var y = inset.top
+            if lm.numberOfGlyphs > 0 && glyphIndex < lm.numberOfGlyphs {
+                let lineRect = lm.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+                if lineStart == ns.length && ns.length > 0 && text.hasSuffix("\n") {
+                    y += lineRect.maxY
+                } else {
+                    y += lineRect.minY
+                }
+            } else {
+                y += CGFloat(lineNumber - 1) * (fontSize + 4)
+            }
+
+            let number = "\(lineNumber)" as NSString
+            let size = number.size(withAttributes: attrs)
+            number.draw(at: CGPoint(x: bounds.width - size.width - 6, y: y), withAttributes: attrs)
+
+            if lineStart >= ns.length { break }
+            let range = ns.range(of: "\n", options: [], range: NSRange(location: lineStart, length: ns.length - lineStart))
+            if range.location == NSNotFound { break }
+            lineStart = range.location + 1
+            lineNumber += 1
+        }
+    }
+}
+
 struct CodeText: UIViewRepresentable {
     @Binding var text: String
+    @Binding var fontSize: Double
+    var theme: EditorTheme
 
     func makeUIView(context: Context) -> UITextView {
         let v = UITextView()
-        v.backgroundColor = UIColor(red: 0.09, green: 0.09, blue: 0.11, alpha: 1)
+        v.backgroundColor = theme.backgroundUIColor
+        v.textColor = theme.textColor
         v.autocorrectionType = .no
         v.autocapitalizationType = .none
         v.smartQuotesType = .no
         v.smartDashesType = .no
         v.smartInsertDeleteType = .no
         v.keyboardDismissMode = .interactive
+        v.isMultipleTouchEnabled = true
+        v.textContainerInset = UIEdgeInsets(top: 12, left: 46, bottom: 12, right: 12)
         v.delegate = context.coordinator
+        v.text = text
+
+        let gutter = LineNumberView()
+        gutter.textView = v
+        gutter.theme = theme
+        gutter.fontSize = CGFloat(fontSize)
+        gutter.backgroundColor = .clear
+        gutter.isUserInteractionEnabled = false
+        v.addSubview(gutter)
+        context.coordinator.gutter = gutter
+        context.coordinator.theme = theme
+        context.coordinator.fontSize = CGFloat(fontSize)
+
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinch(_:)))
+        v.addGestureRecognizer(pinch)
+
         return v
     }
 
     func updateUIView(_ v: UITextView, context: Context) {
         context.coordinator.parent = self
-        if v.text != text || v.textStorage.length == 0 {
+
+        let textChanged = v.text != text
+        let themeChanged = context.coordinator.theme != theme
+        let sizeChanged = abs(context.coordinator.fontSize - CGFloat(fontSize)) > 0.01
+
+        v.backgroundColor = theme.backgroundUIColor
+        v.textColor = theme.textColor
+
+        if textChanged {
             v.text = text
+        }
+
+        if textChanged || themeChanged || sizeChanged || !context.coordinator.didHighlight {
+            context.coordinator.theme = theme
+            context.coordinator.fontSize = CGFloat(fontSize)
+            context.coordinator.didHighlight = true
             highlight(v)
         }
+
+        context.coordinator.updateGutter()
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
 
     func highlight(_ v: UITextView) {
-        let font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+        let size = CGFloat(fontSize)
+        let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let base: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: theme.textColor
+        ]
         v.typingAttributes = base
+
         let all = NSRange(location: 0, length: v.textStorage.length)
         v.textStorage.setAttributes(base, range: all)
+
         if all.length > 60_000 { return }
+
         let rules: [(String, UIColor)] = [
-            ("\\b(import|struct|class|enum|func|var|let|if|else|for|while|return|guard|switch|case|try|await|async|throws|private|static|some|self|true|false|nil|const|function)\\b", .systemPink),
-            ("\\b[A-Z][A-Za-z0-9_]*\\b", .systemTeal),
-            ("\\b[0-9]+\\b", .systemYellow),
-            ("\"[^\"\\n]*\"", .systemOrange),
-            ("(?<!:)//.*", .systemGray)
+            ("\\b(import|struct|class|enum|func|var|let|if|else|for|while|return|guard|switch|case|try|await|async|throws|private|static|some|self|true|false|nil|const|function)\\b", theme.keywordColor),
+            ("\\b[A-Z][A-Za-z0-9_]*\\b", theme.typeColor),
+            ("\\b[0-9]+\\b", theme.numberColor),
+            ("\"[^\"\\n]*\"", theme.stringColor),
+            ("(?<!:)//.*", theme.commentColor)
         ]
+
         for (pattern, color) in rules {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
             for match in regex.matches(in: v.text, range: all) {
@@ -578,10 +800,50 @@ struct CodeText: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: CodeText
-        init(_ parent: CodeText) { self.parent = parent }
+        var gutter: LineNumberView?
+        var theme: EditorTheme
+        var fontSize: CGFloat
+        var didHighlight = false
+        var initialFontSize: CGFloat = 13
+
+        init(_ parent: CodeText) {
+            self.parent = parent
+            self.theme = parent.theme
+            self.fontSize = CGFloat(parent.fontSize)
+            self.initialFontSize = CGFloat(parent.fontSize)
+        }
+
         func textViewDidChange(_ v: UITextView) {
-            if v.markedTextRange == nil { parent.highlight(v) }
+            if v.markedTextRange == nil {
+                parent.highlight(v)
+            }
             parent.text = v.text
+            didHighlight = true
+            updateGutter()
+        }
+
+        func updateGutter() {
+            guard let v = gutter?.textView, let g = gutter else { return }
+            v.layoutIfNeeded()
+            let height = max(v.contentSize.height, v.bounds.height)
+            g.frame = CGRect(x: 0, y: 0, width: 42, height: height)
+            g.theme = parent.theme
+            g.fontSize = CGFloat(parent.fontSize)
+            g.setNeedsDisplay()
+        }
+
+        @objc func pinch(_ g: UIPinchGestureRecognizer) {
+            switch g.state {
+            case .began:
+                initialFontSize = CGFloat(parent.fontSize)
+            case .changed:
+                let newSize = min(28, max(10, initialFontSize * g.scale))
+                if abs(newSize - CGFloat(parent.fontSize)) > 0.05 {
+                    parent.fontSize = Double(newSize)
+                }
+            default:
+                break
+            }
         }
     }
 }
@@ -589,6 +851,7 @@ struct CodeText: UIViewRepresentable {
 struct EditorView: View {
     let path: String
     @EnvironmentObject var store: Store
+    @AppStorage("editorFontSize") private var fontSize = 13.0
     @State private var text = ""
     @State private var saved = ""
     @State private var sha = ""
@@ -599,7 +862,7 @@ struct EditorView: View {
         VStack(spacing: 4) {
             if busy { ProgressView() }
             if !message.isEmpty { Text(message).font(.footnote).padding(.horizontal) }
-            CodeText(text: $text)
+            CodeText(text: $text, fontSize: $fontSize, theme: store.theme)
             HStack {
                 Text(store.branch)
                 Spacer()
@@ -609,12 +872,22 @@ struct EditorView: View {
             .foregroundColor(.secondary)
             .padding(.horizontal)
         }
-        .background(screenColor)
+        .background(store.theme.background)
         .navigationTitle((path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button("Сохранить") { Task { await save() } }
-                .disabled(sha.isEmpty || busy || text == saved)
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Menu {
+                    Button("Увеличить шрифт") { fontSize = min(28, fontSize + 1) }
+                    Button("Уменьшить шрифт") { fontSize = max(10, fontSize - 1) }
+                    Button("Сбросить шрифт") { fontSize = 13 }
+                } label: {
+                    Image(systemName: "textformat.size")
+                }
+
+                Button("Сохранить") { Task { await save() } }
+                    .disabled(sha.isEmpty || busy || text == saved)
+            }
         }
         .task { if sha.isEmpty { await load() } }
     }
@@ -692,12 +965,14 @@ struct ChatView: View {
                 .padding()
             }
             .scrollDismissesKeyboard(.interactively)
+
             HStack {
                 TextField("Сообщение", text: $input, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(10)
-                    .background(card)
+                    .background(store.theme.card)
                     .cornerRadius(18)
+
                 Button { Task { await send() } } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title)
                 }
@@ -705,7 +980,7 @@ struct ChatView: View {
             }
             .padding(8)
         }
-        .background(screenColor)
+        .background(store.theme.background)
         .navigationTitle("ИИ чат")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -720,7 +995,7 @@ struct ChatView: View {
             Text(b.text)
                 .textSelection(.enabled)
                 .padding(10)
-                .background(b.mine ? Color.orange.opacity(0.35) : card)
+                .background(b.mine ? Color.orange.opacity(0.35) : store.theme.card)
                 .cornerRadius(14)
             if !b.mine { Spacer(minLength: 40) }
         }
@@ -739,7 +1014,7 @@ struct ChatView: View {
             }
         }
         .padding()
-        .background(card)
+        .background(store.theme.card)
         .cornerRadius(14)
     }
 
@@ -845,6 +1120,7 @@ struct BuildRun: Identifiable {
     let status: String
     let result: String
     let url: String
+
     var icon: String {
         if status != "completed" { return "🟡" }
         return result == "success" ? "✅" : "❌"
@@ -877,20 +1153,20 @@ struct BuildView: View {
                     .tint(.green)
                 }
             }
-            .listRowBackground(card)
+            .listRowBackground(store.theme.card)
 
-            if !message.isEmpty { Text(message).listRowBackground(card) }
-            if busy { ProgressView().listRowBackground(card) }
+            if !message.isEmpty { Text(message).listRowBackground(store.theme.card) }
+            if busy { ProgressView().listRowBackground(store.theme.card) }
             if let file = downloaded {
                 ShareLink(item: file) { Label("Сохранить IPA (zip) в «Файлы»", systemImage: "square.and.arrow.down") }
-                    .listRowBackground(card)
+                    .listRowBackground(store.theme.card)
             }
 
             Section("Запуски") {
-                ForEach(runs) { runRow($0).listRowBackground(card) }
+                ForEach(runs) { runRow($0).listRowBackground(store.theme.card) }
             }
         }
-        .darkList()
+        .darkList(store.theme)
         .navigationTitle("Run")
         .refreshable { await load() }
         .task(id: store.repo) { downloaded = nil; await load() }
@@ -974,6 +1250,7 @@ struct ProfileView: View {
     @AppStorage("clientID") private var clientID = ""
     @AppStorage("url") private var url = "https://api.openai.com/v1"
     @AppStorage("model") private var model = ""
+    @AppStorage("editorFontSize") private var fontSize = 13.0
     @State private var key = Secret.get("ai")
     @State private var code = ""
     @State private var message = ""
@@ -990,6 +1267,26 @@ struct ProfileView: View {
                     Button("Выйти", role: .destructive) { store.signOut() }
                 }
             }
+
+            Section("Редактор") {
+                Picker("Тема", selection: Binding(
+                    get: { store.theme },
+                    set: { store.setTheme($0) }
+                )) {
+                    ForEach(EditorTheme.allCases) { theme in
+                        Text(theme.title).tag(theme)
+                    }
+                }
+
+                HStack {
+                    Text("Шрифт")
+                    Slider(value: $fontSize, in: 10...28, step: 1)
+                    Text("\(Int(fontSize))")
+                        .font(.caption.monospaced())
+                        .frame(width: 34, alignment: .trailing)
+                }
+            }
+
             Section("ИИ") {
                 TextField("Адрес API", text: $url)
                 SecureField("API-ключ", text: $key)
@@ -1000,11 +1297,12 @@ struct ProfileView: View {
                     Button(name) { model = name; models = [] }
                 }
             }
+
             if !message.isEmpty { Text(message) }
         }
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
-        .darkList()
+        .darkList(store.theme)
         .navigationTitle("Профиль")
     }
 
