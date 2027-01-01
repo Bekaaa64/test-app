@@ -1,0 +1,34 @@
+name: Test IPA
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - run: |
+          mkdir -p Payload/Test.app
+          cat > App.swift <<'SWIFT'
+          import SwiftUI
+          @main
+          struct TestApp: App {
+              var body: some Scene {
+                  WindowGroup { Text("Привет с GitHub!").font(.largeTitle) }
+              }
+          }
+          SWIFT
+          xcrun -sdk iphoneos swiftc -parse-as-library -target arm64-apple-ios16.0 App.swift -o Payload/Test.app/Test
+          P=Payload/Test.app/Info.plist
+          plutil -create xml1 $P
+          plutil -insert CFBundleExecutable -string Test $P
+          plutil -insert CFBundleIdentifier -string com.example.test $P
+          plutil -insert CFBundleName -string Test $P
+          plutil -insert CFBundlePackageType -string APPL $P
+          plutil -insert CFBundleShortVersionString -string 1.0 $P
+          plutil -insert CFBundleVersion -string 1 $P
+          plutil -insert MinimumOSVersion -string 16.0 $P
+          plutil -insert UILaunchScreen -xml '<dict/>' $P
+          zip -r Test.ipa Payload
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Test-IPA
+          path: Test.ipa
