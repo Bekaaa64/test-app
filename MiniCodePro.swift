@@ -265,6 +265,25 @@ enum Disk {
         guard url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(base.resolvingSymlinksInPath().standardizedFileURL.path + "/") else { throw AppError(text: "Путь вне проекта") }
         return url
     }
+    // DirectoryEnumerator is synchronous and must not be iterated directly in an async method.
+    static func localNodes(in workspace: Workspace) throws -> [Node] {
+        let base = try project(workspace)
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let enumerator = FileManager.default.enumerator(at: base, includingPropertiesForKeys: keys, options: []) else {
+            return []
+        }
+        var result: [Node] = []
+        for case let url as URL in enumerator {
+            let meta = try url.resourceValues(forKeys: Set(keys))
+            if meta.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            let relative = String(url.path.dropFirst(base.path.count + 1))
+            result.append(Node(path: relative, isFolder: meta.isDirectory == true))
+        }
+        return result
+    }
     static func draftURL(_ w: Workspace, _ path: String) -> URL {
         drafts.appendingPathComponent(digest(w.key + "\u{1f}" + path) + ".json")
     }
@@ -373,15 +392,7 @@ final class Store: ObservableObject {
             var nodes: [Node] = []
             var warning = ""
             if w.local {
-                let base = try Disk.project(w)
-                if let e = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: []) {
-                    for case let url as URL in e {
-                        let meta = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                        if meta.isSymbolicLink == true { e.skipDescendants(); continue }
-                        let path = String(url.path.dropFirst(base.path.count + 1))
-                        nodes.append(Node(path: path, isFolder: meta.isDirectory == true))
-                    }
-                }
+                nodes = try Disk.localNodes(in: w)
             } else {
                 let ref = object(try await repoAPI(w, "git/ref/heads/" + fileURLPath(w.branch)))
                 let commitSHA = string(object(ref["object"])["sha"])
@@ -1166,15 +1177,17 @@ final class GutterView: UIView {
         let ctx = UIGraphicsGetCurrentContext()
         UIColor.secondarySystemBackground.setFill(); ctx?.fill(bounds)
         UIColor.separator.setFill(); ctx?.fill(CGRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height))
+        let accent: UIColor = owner.tintColor ?? UIColor.systemOrange
         func paint(_ number: Int, _ fragment: CGRect) {
             let y = fragment.minY + inset - offset
             guard y + fragment.height >= 0, y <= bounds.height else { return }
             if number == current {
-                owner.tintColor.withAlphaComponent(0.13).setFill()
+                accent.withAlphaComponent(0.13).setFill()
                 ctx?.fill(CGRect(x: 0, y: y, width: bounds.width - 1, height: fragment.height))
             }
             let s = String(number + 1) as NSString
-            let attrs: [NSAttributedString.Key: Any] = [.font: lineFont, .foregroundColor: number == current ? owner.tintColor : UIColor.secondaryLabel]
+            let foreground: UIColor = number == current ? accent : UIColor.secondaryLabel
+            let attrs: [NSAttributedString.Key: Any] = [.font: lineFont, .foregroundColor: foreground]
             let size = s.size(withAttributes: attrs)
             s.draw(at: CGPoint(x: max(2, bounds.width - size.width - 9), y: y + (fragment.height - size.height) / 2), withAttributes: attrs)
         }
@@ -1220,7 +1233,7 @@ final class CodeSurface: UIView {
         let storage = NSTextStorage()
         let manager = NSLayoutManager()
         manager.allowsNonContiguousLayout = true
-        let container = NSTextContainer(size: CGSize(width: 1, height: .greatestFiniteMagnitude))
+        let container = NSTextContainer(size: CGSize(width: CGFloat(1), height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = false
         container.heightTracksTextView = false
         container.lineFragmentPadding = 0
@@ -1278,7 +1291,7 @@ final class CodeSurface: UIView {
         gutter.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
         textView.frame = CGRect(x: width, y: 0, width: max(0, bounds.width - width), height: bounds.height)
         let usable = max(1, textView.bounds.width - textView.textContainerInset.left - textView.textContainerInset.right)
-        let newSize = CGSize(width: wrap ? usable : max(usable, measuredWidth), height: .greatestFiniteMagnitude)
+        let newSize = CGSize(width: wrap ? usable : max(usable, measuredWidth), height: CGFloat.greatestFiniteMagnitude)
         if lastContainerSize != newSize {
             lastContainerSize = newSize
             textView.textContainer.size = newSize
@@ -1672,86 +1685,20 @@ struct EditorView: View {
     private var html: Bool { ["html", "htm"].contains((path as NSString).pathExtension.lowercased()) }
     private var canSave: Bool { loaded && dirty && !busy && !readOnly && remoteConflict == nil && !sha.isEmpty }
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if busy { ProgressView().progressViewStyle(.linear) }
-            if !message.isEmpty {
-                HStack { StatusBanner(text: message, error: failed); Button { message = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) } }.padding(.horizontal, 10).padding(.vertical, 5)
-            }
-            if remoteConflict != nil {
-                HStack {
-                    Label("Файл изменён вне редактора", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
-                    Spacer()
-                    Button("Разрешить") { conflictPrompt = true }.font(.caption.bold())
-                }.padding(10).background(Color.orange.opacity(0.10))
-            }
-            if searchVisible { searchBar }
-            if loaded {
-                CodeEditor(text: $text, fontSize: $fontSize, position: $position, path: path,
-                           numbers: numbers, wrap: wrap, syntax: syntax, indent: indent, autoIndent: autoIndent,
-                           autoPairs: autoPairs, accessory: accessory, readOnly: readOnly, controller: controller)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Palette.canvas)
-                    .layoutPriority(1)
-            } else if !busy {
-                Spacer()
-                EmptyPanel(icon: "doc.badge.ellipsis", title: "Не удалось открыть", detail: "Проверь доступ к файлу или попробуй обновить.")
-                Button("Повторить") { Task { await load() } }.buttonStyle(.bordered)
-                Spacer()
-            } else { Spacer() }
-            statusBar
+        editorPresentations
+    }
+
+    private var editorPresentations: some View {
+        editorConfirmations
+        .sheet(isPresented: $options) { NavigationStack { EditorSettingsView() } }
+        .sheet(isPresented: $preview) { NavigationStack { HTMLPreviewScreen(html: text) } }
+        .fileExporter(isPresented: $exporting, document: TextExport(text), contentType: .data, defaultFilename: name) { result in
+            switch result { case .success: show("Код экспортирован"); case .failure(let e): show(e.localizedDescription, error: true) }
         }
-        .background(Palette.canvas)
-        .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(dirty)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar {
-            if dirty {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button { exitPrompt = true } label: { Image(systemName: "chevron.left").font(.body.weight(.semibold)) }.accessibilityLabel("Назад")
-                }
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { if workspace.local { Task { await save() } } else { commit = ""; savePrompt = true } } label: {
-                    Image(systemName: "checkmark.circle.fill").font(.title2)
-                }.disabled(!canSave).accessibilityLabel("Сохранить")
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    Button { options = true } label: { Label("Настройки редактора", systemImage: "slider.horizontal.3") }
-                    Button { lineInput = String(position.line); linePrompt = true } label: { Label("Перейти к строке", systemImage: "number") }.disabled(!loaded)
-                    Button { readOnly.toggle() } label: { Label(readOnly ? "Разрешить правки" : "Только чтение", systemImage: readOnly ? "lock.open" : "lock") }
-                    Button { exporting = true } label: { Label("Экспорт в Файлы", systemImage: "square.and.arrow.up") }.disabled(!loaded)
-                    Button { UIPasteboard.general.string = text } label: { Label("Копировать весь код", systemImage: "doc.on.doc") }.disabled(!loaded)
-                    Button { copyPath = path + ".copy"; copyPrompt = true } label: { Label("Сохранить копию в проект", systemImage: "plus.square.on.square") }.disabled(!loaded || busy)
-                    Button { if dirty { reloadPrompt = true } else { Task { await load() } } } label: { Label("Обновить файл", systemImage: "arrow.clockwise") }.disabled(busy)
-                    Button(role: .destructive) { discardPrompt = true } label: { Label("Отменить правки", systemImage: "arrow.uturn.backward") }.disabled(!dirty || busy || remoteConflict != nil)
-                } label: { Image(systemName: "ellipsis.circle").font(.title3) }.accessibilityLabel("Действия файла")
-            }
-        }
-        .task { store.recent(workspace, path); await load() }
-        .onChange(of: text) { _ in scheduleDraft() }
-        .onChange(of: autoDraft) { _ in scheduleDraft() }
-        .onChange(of: scenePhase) { phase in if phase != .active { draftTask?.cancel(); persistDraft() } }
-        .onDisappear { draftTask?.cancel(); persistDraft() }
-        .alert("Номер строки", isPresented: $linePrompt) {
-            TextField("1–\(position.total)", text: $lineInput).keyboardType(.numberPad)
-            Button("Перейти") {
-                if let n = Int(lineInput), (1...position.total).contains(n) { controller.go(n) }
-                else { show("Номер строки вне диапазона", error: true) }
-            }
-            Button("Отмена", role: .cancel) {}
-        }
-        .alert("Сохранить в GitHub", isPresented: $savePrompt) {
-            TextField("Сообщение коммита (необязательно)", text: $commit)
-            Button("Commit") { Task { await save() } }
-            Button("Отмена", role: .cancel) {}
-        } message: { Text("\(workspace.name) · \(workspace.branch)") }
-        .alert("Сохранить копию", isPresented: $copyPrompt) {
-            TextField("Путь нового файла", text: $copyPath).autocorrectionDisabled().textInputAutocapitalization(.never)
-            Button("Создать") { Task { await copyFile() } }
-            Button("Отмена", role: .cancel) {}
-        }
+    }
+
+    private var editorConfirmations: some View {
+        editorAlerts
         .confirmationDialog("Отменить несохранённые правки?", isPresented: $discardPrompt, titleVisibility: .visible) {
             Button("Вернуть сохранённый код", role: .destructive) { text = saved; persistDraft() }
         }
@@ -1771,10 +1718,142 @@ struct EditorView: View {
                 }
             }
         } message: { Text("Черновик не отправляется в GitHub.") }
-        .sheet(isPresented: $options) { NavigationStack { EditorSettingsView() } }
-        .sheet(isPresented: $preview) { NavigationStack { HTMLPreviewScreen(html: text) } }
-        .fileExporter(isPresented: $exporting, document: TextExport(text), contentType: .data, defaultFilename: name) { result in
-            switch result { case .success: show("Код экспортирован"); case .failure(let e): show(e.localizedDescription, error: true) }
+    }
+
+    private var editorAlerts: some View {
+        editorLifecycle
+        .alert("Номер строки", isPresented: $linePrompt) {
+            TextField("1–\(position.total)", text: $lineInput).keyboardType(.numberPad)
+            Button("Перейти") {
+                if let n = Int(lineInput), (1...position.total).contains(n) { controller.go(n) }
+                else { show("Номер строки вне диапазона", error: true) }
+            }
+            Button("Отмена", role: .cancel) {}
+        }
+        .alert("Сохранить в GitHub", isPresented: $savePrompt) {
+            TextField("Сообщение коммита (необязательно)", text: $commit)
+            Button("Commit") { Task { await save() } }
+            Button("Отмена", role: .cancel) {}
+        } message: { Text("\(workspace.name) · \(workspace.branch)") }
+        .alert("Сохранить копию", isPresented: $copyPrompt) {
+            TextField("Путь нового файла", text: $copyPath).autocorrectionDisabled().textInputAutocapitalization(.never)
+            Button("Создать") { Task { await copyFile() } }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    private var editorLifecycle: some View {
+        editorNavigation
+        .task { store.recent(workspace, path); await load() }
+        .onChange(of: text) { _ in scheduleDraft() }
+        .onChange(of: autoDraft) { _ in scheduleDraft() }
+        .onChange(of: scenePhase) { phase in if phase != .active { draftTask?.cancel(); persistDraft() } }
+        .onDisappear { draftTask?.cancel(); persistDraft() }
+    }
+
+    private var editorNavigation: some View {
+        editorLayout
+        .background(Palette.canvas)
+        .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(dirty)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar { editorToolbar }
+    }
+
+    @ToolbarContentBuilder
+    private var editorToolbar: some ToolbarContent {
+        if dirty {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button { exitPrompt = true } label: { Image(systemName: "chevron.left").font(.body.weight(.semibold)) }.accessibilityLabel("Назад")
+            }
+        }
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Button { if workspace.local { Task { await save() } } else { commit = ""; savePrompt = true } } label: {
+                Image(systemName: "checkmark.circle.fill").font(.title2)
+            }.disabled(!canSave).accessibilityLabel("Сохранить")
+        }
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Menu {
+                Button { options = true } label: { Label("Настройки редактора", systemImage: "slider.horizontal.3") }
+                Button { lineInput = String(position.line); linePrompt = true } label: { Label("Перейти к строке", systemImage: "number") }.disabled(!loaded)
+                Button { readOnly.toggle() } label: { Label(readOnly ? "Разрешить правки" : "Только чтение", systemImage: readOnly ? "lock.open" : "lock") }
+                Button { exporting = true } label: { Label("Экспорт в Файлы", systemImage: "square.and.arrow.up") }.disabled(!loaded)
+                Button { UIPasteboard.general.string = text } label: { Label("Копировать весь код", systemImage: "doc.on.doc") }.disabled(!loaded)
+                Button { copyPath = path + ".copy"; copyPrompt = true } label: { Label("Сохранить копию в проект", systemImage: "plus.square.on.square") }.disabled(!loaded || busy)
+                Button { if dirty { reloadPrompt = true } else { Task { await load() } } } label: { Label("Обновить файл", systemImage: "arrow.clockwise") }.disabled(busy)
+                Button(role: .destructive) { discardPrompt = true } label: { Label("Отменить правки", systemImage: "arrow.uturn.backward") }.disabled(!dirty || busy || remoteConflict != nil)
+            } label: { Image(systemName: "ellipsis.circle").font(.title3) }.accessibilityLabel("Действия файла")
+        }
+    }
+
+    private var editorLayout: some View {
+        VStack(spacing: 0) {
+            header
+            if busy { ProgressView().progressViewStyle(.linear) }
+            if !message.isEmpty { editorMessage }
+            if remoteConflict != nil { conflictBanner }
+            if searchVisible { searchBar }
+            editorViewport
+            statusBar
+        }
+    }
+
+    private var editorMessage: some View {
+        HStack(spacing: 8) {
+            StatusBanner(text: message, error: failed)
+            Button(action: { message = "" }) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(Color.secondary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+    }
+
+    private var conflictBanner: some View {
+        HStack(spacing: 8) {
+            Label("Файл изменён вне редактора", systemImage: "exclamationmark.triangle.fill")
+                .font(Font.caption)
+                .foregroundStyle(Color.orange)
+            Spacer()
+            Button(action: { conflictPrompt = true }) {
+                Text("Разрешить")
+                    .font(Font.caption.bold())
+            }
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.10))
+    }
+
+    @ViewBuilder
+    private var editorViewport: some View {
+        if loaded {
+            CodeEditor(
+                text: $text,
+                fontSize: $fontSize,
+                position: $position,
+                path: path,
+                numbers: numbers,
+                wrap: wrap,
+                syntax: syntax,
+                indent: indent,
+                autoIndent: autoIndent,
+                autoPairs: autoPairs,
+                accessory: accessory,
+                readOnly: readOnly,
+                controller: controller
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Palette.canvas)
+            .layoutPriority(1)
+        } else if !busy {
+            Spacer()
+            EmptyPanel(icon: "doc.badge.ellipsis", title: "Не удалось открыть", detail: "Проверь доступ к файлу или попробуй обновить.")
+            Button("Повторить") { Task { await load() } }
+                .buttonStyle(.bordered)
+            Spacer()
+        } else {
+            Spacer()
         }
     }
     var header: some View {
