@@ -1,0 +1,147 @@
+name: Test IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_file:
+        description: "Swift file path (optional; auto-detect by default)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Find Swift source
+        env:
+          REQUESTED_SOURCE: ${{ inputs.source_file }}
+        run: |
+          set -euo pipefail
+
+          if [[ -n "${REQUESTED_SOURCE:-}" ]]; then
+            SOURCE="${REQUESTED_SOURCE#./}"
+          elif [[ -f MiniCodePro.swift ]]; then
+            SOURCE="MiniCodePro.swift"
+            if [[ -f App.swift ]]; then
+              echo "::notice::Both files exist. Using MiniCodePro.swift only."
+            fi
+          elif [[ -f App.swift ]]; then
+            SOURCE="App.swift"
+          else
+            SOURCES=()
+            while IFS= read -r -d '' file; do
+              [[ "${file##*/}" == "Package.swift" ]] && continue
+              SOURCES+=("$file")
+            done < <(git ls-files -z -- '*.swift')
+
+            if [[ ${#SOURCES[@]} -eq 1 ]]; then
+              SOURCE="${SOURCES[0]}"
+            else
+              echo "::error::Cannot identify one Swift app file. Set source_file to its path when running the workflow."
+              echo "Swift files in this branch:"
+              git ls-files -- '*.swift'
+              exit 1
+            fi
+          fi
+
+          if [[ "$SOURCE" == /* || "$SOURCE" == *$'\n'* || "$SOURCE" == *$'\r'* || "$SOURCE" != *.swift ]] ||
+             [[ ! -f "$SOURCE" ]] ||
+             ! git ls-files --error-unmatch -- "$SOURCE" >/dev/null 2>&1; then
+            echo "::error::Swift source not found in this branch: $SOURCE"
+            git ls-files -- '*.swift'
+            exit 1
+          fi
+
+          echo "Building source: $SOURCE"
+          echo "SWIFT_SOURCE=$SOURCE" >> "$GITHUB_ENV"
+
+      - name: Show Xcode and SDK
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun swiftc --version
+
+      - name: Compile MiniCode (Swift 5, iOS 16+)
+        run: |
+          set -euo pipefail
+
+          BUILD_DIR="$RUNNER_TEMP/minicode-build"
+          APP="$BUILD_DIR/Payload/MiniCode.app"
+          mkdir -p "$APP"
+
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos swiftc \
+            -swift-version 5 \
+            -parse-as-library \
+            -module-name MiniCode \
+            -target arm64-apple-ios16.0 \
+            -sdk "$SDK" \
+            "./$SWIFT_SOURCE" \
+            -o "$APP/MiniCode"
+
+          test -s "$APP/MiniCode"
+          chmod +x "$APP/MiniCode"
+          echo "APP_DIR=$APP" >> "$GITHUB_ENV"
+          echo "BUILD_DIR=$BUILD_DIR" >> "$GITHUB_ENV"
+
+      - name: Create Info.plist
+        run: |
+          set -euo pipefail
+          P="$APP_DIR/Info.plist"
+
+          plutil -create xml1 "$P"
+          plutil -insert CFBundleExecutable -string MiniCode "$P"
+          plutil -insert CFBundleIdentifier -string com.bekaaa.minicode "$P"
+          plutil -insert CFBundleName -string MiniCode "$P"
+          plutil -insert CFBundleDisplayName -string "MiniCode Pro" "$P"
+          plutil -insert CFBundlePackageType -string APPL "$P"
+          plutil -insert CFBundleInfoDictionaryVersion -string 6.0 "$P"
+          plutil -insert CFBundleShortVersionString -string 2.0 "$P"
+          plutil -insert CFBundleVersion -string "$GITHUB_RUN_NUMBER" "$P"
+          plutil -insert MinimumOSVersion -string 16.0 "$P"
+          plutil -insert LSRequiresIPhoneOS -bool YES "$P"
+          plutil -insert CFBundleSupportedPlatforms -json '["iPhoneOS"]' "$P"
+          plutil -insert UIDeviceFamily -json '[1,2]' "$P"
+          plutil -insert UILaunchScreen -xml '<dict/>' "$P"
+          plutil -lint "$P"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          IPA="$GITHUB_WORKSPACE/MiniCode.ipa"
+          rm -f "$IPA"
+          cd "$BUILD_DIR"
+          zip -qr "$IPA" Payload
+          unzip -t "$IPA"
+          test -s "$IPA"
+          ls -lh "$IPA"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v6
+        with:
+          name: MiniCode-IPA
+          path: MiniCode.ipa
+          if-no-files-found: error
+
+      - name: Build summary
+        run: |
+          {
+            echo "## MiniCode Pro"
+            echo "- Source: $SWIFT_SOURCE"
+            echo "- iOS: 16+ (arm64)"
+            echo "- Artifact: MiniCode-IPA"
+            echo "- Signing: unsigned; sign before installing"
+          } >> "$GITHUB_STEP_SUMMARY"
